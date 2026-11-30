@@ -1,7 +1,11 @@
-import type { UserId } from "../core/types";
-import { defaultSettings, type AppState, type ChatTransport } from "./transport";
+import {
+  emptyRoom, opAccept, opAttachTone, opCorrectTone, opCreateInvite, opMarkDelivered, opMarkRead,
+  opReact, opSend, opSetSharing, opUnpair, type NewMessage, type Room,
+} from "../core/ops";
+import type { Message, UserId } from "../core/types";
+import type { ChatTransport, ViewState } from "./transport";
 
-const KEY = "typepulse.demo.v1";
+const KEY = "typepulse.demo.v2";
 
 export interface KV {
   get(key: string): string | null;
@@ -19,81 +23,116 @@ export const browserKV: KV = {
  * LOCAL DEMO TRANSPORT. Both partners live on this one device (switch with
  * "Viewing as"). Other tabs of the same browser stay in sync through
  * BroadcastChannel. Nothing leaves the device and nothing is encrypted.
+ * "Simulate offline" queues the viewer's messages until they go back online.
  */
 export class LocalDemoTransport implements ChatTransport {
   readonly kind = "demo" as const;
-  private state: AppState;
-  private listeners = new Set<(s: AppState) => void>();
-  private online: Record<UserId, boolean> = { A: true, B: true };
+  private room: Room;
+  private offline: Record<UserId, boolean> = { A: false, B: false };
+  private queued: Record<UserId, Message[]> = { A: [], B: [] };
+  private listeners = new Set<(s: ViewState) => void>();
   private channel?: BroadcastChannel;
+  viewer: UserId = "A";
 
   constructor(private kv: KV = browserKV) {
-    this.state = this.load();
+    this.room = this.load();
     if (typeof BroadcastChannel !== "undefined") {
       this.channel = new BroadcastChannel(KEY);
       this.channel.onmessage = () => {
-        this.state = this.load();
+        this.room = this.load();
         this.emit();
       };
     }
   }
 
-  getState(): AppState {
-    return this.state;
+  getState(): ViewState {
+    return { ...this.room, me: this.viewer, online: !this.offline[this.viewer], outbox: this.queued[this.viewer] };
   }
 
-  subscribe(listener: (s: AppState) => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+  subscribe(l: (s: ViewState) => void): () => void {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
   }
 
-  update(mutator: (s: AppState) => void): void {
-    mutator(this.state);
-    this.flushQueues();
-    this.kv.set(KEY, JSON.stringify(this.state));
-    this.channel?.postMessage("changed");
+  setViewer(u: UserId): void {
+    this.viewer = u;
     this.emit();
   }
 
-  setOnline(user: UserId, online: boolean): void {
-    this.online[user] = online;
-    this.update(() => {});
+  setOffline(u: UserId, off: boolean): void {
+    this.offline[u] = off;
+    if (!off) {
+      const q = this.queued[u];
+      this.queued[u] = [];
+      this.commit(() => q.forEach((m) => opSend(this.room, u, m)));
+    } else this.emit();
   }
 
-  isOnline(user: UserId): boolean {
-    return this.online[user];
+  async createInvite(as: UserId) { this.commit(() => opCreateInvite(this.room, as, Date.now())); }
+  async acceptInvite(as: UserId, code: string) {
+    let res!: ReturnType<typeof opAccept>;
+    this.commit(() => (res = opAccept(this.room, code, as, Date.now())));
+    return res;
+  }
+  async send(as: UserId, m: NewMessage) {
+    if (this.offline[as]) {
+      if (this.room.pair)
+        this.queued[as].push({ ...m, pairId: this.room.pair.id, senderId: as, delivery: "queued" });
+      this.emit();
+      return;
+    }
+    this.commit(() => opSend(this.room, as, m));
+    // Simulated relay acknowledgement.
+    setTimeout(() => this.commit(() => opMarkDelivered(this.room, as === "A" ? "B" : "A")), 400);
+  }
+  async attachTone(as: UserId, id: string, tone: Parameters<typeof opAttachTone>[3]) {
+    const q = this.queued[as].find((m) => m.id === id);
+    if (q) {
+      if (tone && this.room.toneSharing.A && this.room.toneSharing.B) q.tone = tone;
+      return;
+    }
+    this.commit(() => opAttachTone(this.room, as, id, tone));
+  }
+  async correctTone(as: UserId, id: string, tone: Parameters<typeof opCorrectTone>[3]) { this.commit(() => opCorrectTone(this.room, as, id, tone)); }
+  async react(as: UserId, id: string, emoji: string) { this.commit(() => opReact(this.room, as, id, emoji)); }
+  async markRead(as: UserId) {
+    if (this.offline[as]) return;
+    const copy = structuredClone(this.room);
+    if (opMarkRead(copy, as)) this.commit(() => opMarkRead(this.room, as));
+  }
+  async setSharing(as: UserId, on: boolean) { this.commit(() => opSetSharing(this.room, as, on)); }
+  async unpair() {
+    this.queued = { A: [], B: [] };
+    this.commit(() => opUnpair(this.room));
   }
 
   reset(): void {
     this.kv.remove(KEY);
-    this.state = this.load();
+    this.room = this.load();
+    this.queued = { A: [], B: [] };
     this.channel?.postMessage("changed");
     this.emit();
   }
 
-  /** Offline queue: queued messages go out once their sender is back online. */
-  private flushQueues(): void {
-    for (const m of this.state.messages) {
-      if (m.delivery === "queued" && this.online[m.senderId]) m.delivery = "sent";
-    }
+  private commit(fn: () => unknown): void {
+    fn();
+    this.kv.set(KEY, JSON.stringify(this.room));
+    this.channel?.postMessage("changed");
+    this.emit();
   }
 
-  private load(): AppState {
+  private load(): Room {
     try {
       const raw = this.kv.get(KEY);
-      if (raw) {
-        const s = JSON.parse(raw) as AppState;
-        s.settings = { ...defaultSettings(), ...s.settings };
-        s.messages ??= [];
-        return s;
-      }
+      if (raw) return { ...emptyRoom(), ...(JSON.parse(raw) as Room) };
     } catch {
       /* corrupted demo data: start fresh */
     }
-    return { messages: [], settings: defaultSettings() };
+    return emptyRoom();
   }
 
   private emit(): void {
-    for (const l of this.listeners) l(this.state);
+    const s = this.getState();
+    for (const l of this.listeners) l(s);
   }
 }
