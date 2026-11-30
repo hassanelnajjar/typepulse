@@ -1,0 +1,9 @@
+{
+  "name": "TypePulse (demo)",
+  "short_name": "TypePulse",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f7f6fb",
+  "theme_color": "#5b4bdb",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

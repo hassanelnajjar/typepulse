@@ -1,0 +1,133 @@
+:root {
+  --bg: #f7f6fb;
+  --surface: #ffffff;
+  --text: #1d1b26;
+  --muted: #5f5b70;
+  --accent: #5b4bdb;
+  --mine: #e7e3ff;
+  --theirs: #ffffff;
+  --border: #dcd8ea;
+  --danger: #b3261e;
+  --anger: #e5484d;
+  --sadness: #3e7bd6;
+  --happiness: #e0a400;
+  --affection: #d6409f;
+  --excitement: #f76b15;
+  --neutral: #8b8799;
+  --unknown: #8b8799;
+  --tint: transparent;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15131c;
+    --surface: #211e2b;
+    --text: #efedf6;
+    --muted: #aaa5bd;
+    --mine: #352e66;
+    --theirs: #262233;
+    --border: #3a3549;
+    --danger: #ff8a80;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Arabic", Tahoma, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  max-width: 640px;
+  margin-inline: auto;
+}
+button, input, select { font: inherit; color: inherit; }
+button {
+  min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface); cursor: pointer;
+}
+button[type="submit"], #create-invite { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.danger { color: var(--danger); }
+input, select {
+  min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+}
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+header {
+  position: relative; z-index: 1;
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+  padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface);
+}
+.title { display: flex; flex-direction: column; }
+.badge { font-size: 12px; color: var(--muted); }
+.controls { display: flex; gap: 8px; align-items: center; }
+.controls label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+
+main { position: relative; z-index: 1; flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+.card { margin: 16px; padding: 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
+.card h1 { font-size: 20px; margin: 0; }
+.card label { display: flex; flex-direction: column; gap: 4px; }
+.card label.switch { flex-direction: row; align-items: center; gap: 10px; }
+.switch input { width: 22px; height: 22px; min-height: 0; }
+.row { display: flex; gap: 8px; }
+.row input { flex: 1; min-width: 0; }
+.muted { color: var(--muted); margin: 0; }
+.center { text-align: center; padding: 32px 0; }
+.warn { color: var(--danger); margin: 0; }
+.code { font-size: 28px; letter-spacing: 4px; font-weight: 700; }
+.disclaimer { margin: 0; padding: 6px 16px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+
+.messages { list-style: none; margin: 0; padding: 12px 16px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+.msg { display: flex; flex-direction: column; max-width: 82%; }
+.msg.mine { align-self: flex-end; align-items: flex-end; }
+.msg.theirs { align-self: flex-start; align-items: flex-start; }
+.bubble {
+  padding: 8px 12px; border-radius: 16px; background: var(--theirs); border: 1px solid var(--border);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  border-inline-start: 4px solid var(--cue, var(--border));
+}
+.mine .bubble { background: var(--mine); }
+.meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.cue { color: var(--text); padding: 1px 8px; border-radius: 999px; border: 1px solid var(--cue); }
+.cue small { color: var(--muted); }
+.react { min-height: 32px; padding: 0 10px; color: var(--muted); }
+.react.on, .reaction { color: var(--affection); }
+.correct { min-height: 32px; font-size: 12px; padding: 0 6px; }
+
+.tone-anger { --cue: var(--anger); }
+.tone-sadness { --cue: var(--sadness); }
+.tone-happiness { --cue: var(--happiness); }
+.tone-affection { --cue: var(--affection); }
+.tone-excitement { --cue: var(--excitement); }
+.tone-neutral { --cue: var(--neutral); }
+.tone-unknown { --cue: var(--unknown); }
+
+#composer { position: relative; z-index: 1; padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; gap: 6px; }
+#composer[hidden] { display: none; }
+.sim { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); }
+.sim select { min-height: 32px; }
+
+/* Temporary background from the latest received tone. Subtle on purpose. */
+.bg-layer { position: fixed; inset: 0; z-index: 0; pointer-events: none; background: var(--tint); transition: background 1.2s ease; overflow: hidden; }
+body[data-bg="anger"] { --tint: color-mix(in srgb, var(--anger) 10%, var(--bg)); }
+body[data-bg="sadness"] { --tint: color-mix(in srgb, var(--sadness) 12%, var(--bg)); }
+body[data-bg="happiness"] { --tint: color-mix(in srgb, var(--happiness) 14%, var(--bg)); }
+body[data-bg="affection"] { --tint: color-mix(in srgb, var(--affection) 9%, var(--bg)); }
+body[data-bg="excitement"] { --tint: color-mix(in srgb, var(--excitement) 10%, var(--bg)); }
+body[data-bg="neutral"] { --tint: var(--bg); }
+.bg-layer span { position: absolute; bottom: -40px; width: 22px; height: 22px; opacity: 0; }
+body[data-bg="affection"] .bg-layer span::before { content: "♥"; color: var(--affection); font-size: 22px; }
+body[data-bg="affection"] .bg-layer span { animation: float 9s linear 2; }
+.bg-layer span:nth-child(1) { inset-inline-start: 15%; }
+.bg-layer span:nth-child(2) { inset-inline-start: 50%; animation-delay: 3s !important; }
+.bg-layer span:nth-child(3) { inset-inline-start: 80%; animation-delay: 6s !important; }
+@keyframes float { 0% { transform: translateY(0); opacity: 0; } 15% { opacity: .35; } 100% { transform: translateY(-110vh); opacity: 0; } }
+body[data-bg="excitement"] .bg-layer { animation: pulse 1.6s ease-in-out 3; }
+@keyframes pulse { 50% { background: color-mix(in srgb, var(--excitement) 18%, var(--bg)); } }
+
+/* Reduced motion: system preference unless the user overrides it in settings. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .bg-layer, :root:not([data-motion="full"]) .bg-layer span { animation: none !important; transition: none !important; }
+}
+:root[data-motion="reduce"] .bg-layer, :root[data-motion="reduce"] .bg-layer span { animation: none !important; transition: none !important; }
+.mine .meta { justify-content: flex-end; }
