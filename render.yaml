@@ -1,0 +1,13 @@
+# Render Blueprint for the TypePulse TEST server (not encrypted, test use only).
+# In Render: New > Blueprint > pick this repository > Apply.
+services:
+  - type: web
+    name: typepulse-test
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

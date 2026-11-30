@@ -3,6 +3,10 @@ import type { Tone } from "../core/types";
 const en = {
   appName: "TypePulse",
   demoBadge: "Demo mode: local only, not encrypted",
+  serverBadge: "Test version: not encrypted, don't share private things",
+  pairHelpServer: "Create an invite and send the code to your partner. They open this same link and enter it within 10 minutes.",
+  connecting: "Offline. Messages will send when you reconnect.",
+  you: "You",
   viewingAs: "Viewing as",
   partner: "Partner",
   settings: "Settings",
@@ -53,6 +57,10 @@ type Strings = typeof en;
 const ar: Strings = {
   appName: "TypePulse",
   demoBadge: "وضع تجريبي: محلي فقط وغير مشفّر",
+  serverBadge: "نسخة تجريبية: غير مشفّرة، لا تشارك أمورًا خاصة",
+  pairHelpServer: "أنشئ دعوة وأرسل الرمز إلى شريكك. يفتح شريكك الرابط نفسه ويُدخل الرمز خلال 10 دقائق.",
+  connecting: "غير متصل. ستُرسل الرسائل عند عودة الاتصال.",
+  you: "أنت",
   viewingAs: "العرض بصفة",
   partner: "الشريك",
   settings: "الإعدادات",

@@ -73,9 +73,8 @@ export interface Pair {
   createdAt: number;
 }
 
-export interface Settings {
-  /** Each partner's own opt-in. Tone is shared only when both are true. */
-  toneSharing: Record<UserId, boolean>;
+/** Per-device display preferences. Never sent anywhere. */
+export interface Prefs {
   reducedMotion: "system" | "on" | "off";
   lang: "en" | "ar";
 }

@@ -1,15 +1,32 @@
 import "./ui/style.css";
-import { acceptInvite, createInvite, isExpired } from "./core/pairing";
-import { isToneSharingActive } from "./core/consent";
-import { correctTone, markDelivered, markRead, partnerOf, sendMessage, toggleReaction, unpair } from "./core/chat";
-import { TONES, type Message, type Tone, type UserId } from "./core/types";
-import { SimulatedEmotionEngine } from "./emotion/engine";
+import { isExpired } from "./core/pairing";
+import { payloadFor } from "./core/consent";
+import { partnerOf, sharingActive } from "./core/ops";
+import { randomId } from "./core/ids";
+import { TONES, type Message, type Prefs, type Tone, type UserId } from "./core/types";
+import { inferWithFallback, SimulatedEmotionEngine } from "./emotion/engine";
 import { LocalDemoTransport } from "./transport/demo";
-import type { AppState } from "./transport/transport";
+import { serverAvailable, TestServerTransport } from "./transport/server";
+import type { ChatTransport, ViewState } from "./transport/transport";
 import { t as tr, TONE_ICON, TONE_NAMES, type StringKey } from "./ui/i18n";
 
-const transport = new LocalDemoTransport();
-let viewer: UserId = (sessionStorage.getItem("tp.viewer") as UserId) || "A";
+const PREFS_KEY = "typepulse.prefs";
+let prefs: Prefs = { lang: "en", reducedMotion: "system" };
+try {
+  prefs = { ...prefs, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") };
+} catch {
+  /* defaults */
+}
+function savePrefs(): void {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* ignore */
+  }
+}
+
+let transport: ChatTransport;
+let demo: LocalDemoTransport | undefined;
 let forcedTone: Tone | "auto" = "auto";
 let settingsOpen = false;
 let pairError = "";
@@ -20,59 +37,61 @@ const engine = new SimulatedEmotionEngine(() => forcedTone);
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const L = (key: StringKey) => tr(prefs.lang, key);
 
-function L(key: StringKey): string {
-  return tr(transport.getState().settings.lang, key);
+/** Who is acting on this screen. In server mode, A until paired. */
+function me(s: ViewState = transport.getState()): UserId {
+  return s.me ?? "A";
 }
 
-function render(s: AppState): void {
-  const lang = s.settings.lang;
+function render(s: ViewState = transport.getState()): void {
+  const lang = prefs.lang;
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-  const rm = s.settings.reducedMotion;
-  document.documentElement.dataset.motion = rm === "system" ? "" : rm === "on" ? "reduce" : "full";
+  document.documentElement.dataset.motion = prefs.reducedMotion === "system" ? "" : prefs.reducedMotion === "on" ? "reduce" : "full";
+  const viewer = me(s);
 
   $("#header").innerHTML = `
-    <div class="title"><strong>${L("appName")}</strong><span class="badge">${L("demoBadge")}</span></div>
+    <div class="title"><strong>${L("appName")}</strong><span class="badge">${L(demo ? "demoBadge" : "serverBadge")}</span></div>
     <div class="controls">
-      <label>${L("viewingAs")}
+      ${demo ? `<label>${L("viewingAs")}
         <select id="viewer" aria-label="${L("viewingAs")}">
           <option value="A" ${viewer === "A" ? "selected" : ""}>A</option>
           <option value="B" ${viewer === "B" ? "selected" : ""}>B</option>
         </select>
-      </label>
+      </label>` : ""}
       <button id="open-settings" type="button" aria-expanded="${settingsOpen}">${L("settings")}</button>
     </div>`;
 
+  const code = document.querySelector<HTMLInputElement>("#code")?.value ?? "";
   const main = $("#main");
   if (settingsOpen) main.innerHTML = settingsView(s);
   else if (!s.pair) main.innerHTML = pairingView(s);
   else main.innerHTML = chatView(s);
+  const codeInput = document.querySelector<HTMLInputElement>("#code");
+  if (codeInput) codeInput.value = code;
 
-  const composer = $("#composer");
-  composer.hidden = !s.pair || settingsOpen;
+  $("#composer").hidden = !s.pair || settingsOpen;
   $("#sim-tone-label").textContent = L("simTone");
   $<HTMLInputElement>("#draft").placeholder = L("composerPlaceholder");
   $("#send").textContent = L("send");
-  const sim = $<HTMLSelectElement>("#sim-tone");
-  sim.innerHTML =
+  $<HTMLSelectElement>("#sim-tone").innerHTML =
     `<option value="auto">${L("auto")}</option>` +
     TONES.map((x) => `<option value="${x}" ${forcedTone === x ? "selected" : ""}>${TONE_NAMES[lang][x]}</option>`).join("");
-  sim.value = forcedTone;
 
   if (s.pair && !settingsOpen) {
     const list = $("#messages");
     list.scrollTop = list.scrollHeight;
-    markRead(transport, viewer);
+    if (document.visibilityState === "visible") void transport.markRead(viewer);
   }
   updateBackground(s);
 }
 
-function pairingView(s: AppState): string {
+function pairingView(s: ViewState): string {
   const now = Date.now();
   const inv = s.invite;
   let mine = "";
-  if (inv && inv.createdBy === viewer) {
+  if (inv && inv.createdBy === me(s)) {
     mine = isExpired(inv, now)
       ? `<p class="warn">${L("expired")}</p>`
       : `<p>${L("yourCode")}: <code class="code">${inv.code}</code></p>
@@ -81,7 +100,7 @@ function pairingView(s: AppState): string {
   return `
     <section class="card">
       <h1>${L("pairTitle")}</h1>
-      <p class="muted">${L("pairHelp")}</p>
+      <p class="muted">${L(demo ? "pairHelp" : "pairHelpServer")}</p>
       <button id="create-invite" type="button">${L("createInvite")}</button>
       ${mine}
       <form id="accept-form">
@@ -95,17 +114,18 @@ function pairingView(s: AppState): string {
     </section>`;
 }
 
-function chatView(s: AppState): string {
+function chatView(s: ViewState): string {
   const msgs = s.messages.filter((m) => m.pairId === s.pair!.id);
   const items = msgs.length ? msgs.map((m) => messageView(m, s)).join("") : `<p class="muted center">${L("empty")}</p>`;
   return `
     <p class="disclaimer">${L("disclaimer")}</p>
+    ${!s.online ? `<p class="disclaimer warn" role="status">${L("connecting")}</p>` : ""}
     <ol id="messages" class="messages" aria-live="polite">${items}</ol>`;
 }
 
-function messageView(m: Message, s: AppState): string {
-  const lang = s.settings.lang;
-  const mine = m.senderId === viewer;
+function messageView(m: Message, s: ViewState): string {
+  const lang = prefs.lang;
+  const mine = m.senderId === me(s);
   const tone = m.tone;
   let cue = "";
   if (tone) {
@@ -115,7 +135,7 @@ function messageView(m: Message, s: AppState): string {
     cue = `<span class="cue tone-${tone.label}"><span aria-hidden="true">${TONE_ICON[tone.label]}</span>
       ${TONE_NAMES[lang][tone.label]} <small>(${notes.join(lang === "ar" ? "، " : ", ")})</small></span>`;
   }
-  const correct = mine && isToneSharingActive(s.settings)
+  const correct = mine && sharingActive(s) && m.delivery !== "queued"
     ? `<select class="correct" data-id="${m.id}" aria-label="${L("correct")}">
          <option value="">${L("correct")}…</option>
          ${TONES.map((x) => `<option value="${x}">${TONE_NAMES[lang][x]}</option>`).join("")}
@@ -134,121 +154,144 @@ function messageView(m: Message, s: AppState): string {
     </li>`;
 }
 
-function settingsView(s: AppState): string {
-  const st = s.settings;
+function settingsView(s: ViewState): string {
+  const viewer = me(s);
   const partner = partnerOf(viewer);
   return `
     <section class="card">
-      <h1>${L("settings")} (${viewer})</h1>
-      <label class="switch"><input type="checkbox" id="share-tone" ${st.toneSharing[viewer] ? "checked" : ""}/> ${L("shareTone")}</label>
-      <p class="muted">${L("shareToneHelp")}</p>
-      <p>${L("partnerSharing")}: <strong>${st.toneSharing[partner] ? L("on") : L("off")}</strong></p>
-      <label class="switch"><input type="checkbox" id="offline" ${!transport.isOnline(viewer) ? "checked" : ""}/> ${L("offline")}</label>
+      <h1>${L("settings")}${demo ? ` (${viewer})` : ""}</h1>
+      ${s.pair ? `
+        <label class="switch"><input type="checkbox" id="share-tone" ${s.toneSharing[viewer] ? "checked" : ""}/> ${L("shareTone")}</label>
+        <p class="muted">${L("shareToneHelp")}</p>
+        <p>${L("partnerSharing")}: <strong>${s.toneSharing[partner] ? L("on") : L("off")}</strong></p>` : ""}
+      ${demo ? `<label class="switch"><input type="checkbox" id="offline" ${!s.online ? "checked" : ""}/> ${L("offline")}</label>` : ""}
       <label>${L("language")}
-        <select id="lang"><option value="en" ${st.lang === "en" ? "selected" : ""}>English</option><option value="ar" ${st.lang === "ar" ? "selected" : ""}>العربية</option></select>
+        <select id="lang"><option value="en" ${prefs.lang === "en" ? "selected" : ""}>English</option><option value="ar" ${prefs.lang === "ar" ? "selected" : ""}>العربية</option></select>
       </label>
       <label>${L("reducedMotion")}
         <select id="motion">
-          <option value="system" ${st.reducedMotion === "system" ? "selected" : ""}>${L("rm_system")}</option>
-          <option value="on" ${st.reducedMotion === "on" ? "selected" : ""}>${L("on")}</option>
-          <option value="off" ${st.reducedMotion === "off" ? "selected" : ""}>${L("off")}</option>
+          <option value="system" ${prefs.reducedMotion === "system" ? "selected" : ""}>${L("rm_system")}</option>
+          <option value="on" ${prefs.reducedMotion === "on" ? "selected" : ""}>${L("on")}</option>
+          <option value="off" ${prefs.reducedMotion === "off" ? "selected" : ""}>${L("off")}</option>
         </select>
       </label>
       ${s.pair ? `<button type="button" id="unpair" class="danger">${L("unpair")}</button>` : ""}
-      <button type="button" id="reset" class="danger">${L("resetDemo")}</button>
+      ${demo ? `<button type="button" id="reset" class="danger">${L("resetDemo")}</button>` : ""}
       <button type="button" id="close-settings">${L("close")}</button>
     </section>`;
 }
 
 /** Temporary background from the latest received message's tone. Fades after 20 s. */
-function updateBackground(s: AppState): void {
-  const latest = [...s.messages].reverse().find((m) => m.senderId !== viewer);
-  if (!latest || latest.id === lastBgMessageId) {
-    if (!latest) document.body.dataset.bg = "";
-    return;
-  }
-  lastBgMessageId = latest.id;
+function updateBackground(s: ViewState): void {
+  const latest = [...s.messages].reverse().find((m) => m.senderId !== me(s));
+  const key = latest ? `${latest.id}:${latest.tone?.label ?? ""}` : undefined;
+  if (!latest) document.body.dataset.bg = "";
+  if (!latest || key === lastBgMessageId) return;
+  lastBgMessageId = key;
   document.body.dataset.bg = latest.tone && latest.tone.label !== "unknown" ? latest.tone.label : "";
   clearTimeout(bgTimer);
   bgTimer = window.setTimeout(() => (document.body.dataset.bg = ""), 20000);
 }
 
-// ---- events (delegated, so re-rendering keeps them working) ----
-document.addEventListener("change", (e) => {
-  const el = e.target as HTMLInputElement & HTMLSelectElement;
-  if (el.id === "viewer") {
-    viewer = el.value as UserId;
-    sessionStorage.setItem("tp.viewer", viewer);
-    pairError = "";
-    lastBgMessageId = undefined;
-    // Drafts belong to one person and are never shown to the partner.
-    $<HTMLInputElement>("#draft").value = "";
-    render(transport.getState());
-  } else if (el.id === "sim-tone") forcedTone = el.value as Tone | "auto";
-  else if (el.id === "share-tone") transport.update((s) => (s.settings.toneSharing[viewer] = el.checked));
-  else if (el.id === "offline") transport.setOnline(viewer, !el.checked);
-  else if (el.id === "lang") transport.update((s) => (s.settings.lang = el.value as "en" | "ar"));
-  else if (el.id === "motion") transport.update((s) => (s.settings.reducedMotion = el.value as "system" | "on" | "off"));
-  else if (el.classList.contains("correct") && el.value) correctTone(transport, viewer, el.dataset.id!, el.value as Tone | "retract");
-});
-
-document.addEventListener("click", (e) => {
-  const el = (e.target as HTMLElement).closest("button");
-  if (!el) return;
-  if (el.id === "open-settings") settingsOpen = !settingsOpen;
-  else if (el.id === "close-settings") settingsOpen = false;
-  else if (el.id === "create-invite") {
-    pairError = "";
-    transport.update((s) => (s.invite = createInvite(viewer, Date.now())));
-    return;
-  } else if (el.id === "unpair") {
-    unpair(transport);
-    settingsOpen = false;
-  } else if (el.id === "reset") {
-    transport.reset();
-    settingsOpen = false;
-  } else if (el.classList.contains("react")) {
-    toggleReaction(transport, viewer, el.dataset.id!, "♥");
-    return;
-  } else return;
-  render(transport.getState());
-});
-
-document.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const form = e.target as HTMLFormElement;
-  if (form.id === "accept-form") {
-    const code = $<HTMLInputElement>("#code").value;
-    const s = transport.getState();
-    const r = acceptInvite(s.invite, code, viewer, s.pair, Date.now());
-    if (r.ok) {
-      pairError = "";
-      transport.update((st) => {
-        st.pair = r.pair;
-        st.invite = undefined;
-      });
-    } else {
-      pairError = L(`err_${r.reason}` as StringKey);
-      render(s);
-    }
-  } else if (form.id === "composer") {
-    const draft = $<HTMLInputElement>("#draft");
-    const text = draft.value;
-    draft.value = "";
-    draft.focus();
-    void sendMessage(transport, engine, viewer, text).then(() =>
-      window.setTimeout(() => markDelivered(transport), 400),
-    );
-  }
-});
-
-window.addEventListener("online", () => transport.setOnline(viewer, true));
-window.addEventListener("offline", () => transport.setOnline(viewer, false));
-transport.subscribe(render);
-render(transport.getState());
-// Keep the invite countdown fresh while on the pairing screen.
-setInterval(() => !transport.getState().pair && !settingsOpen && render(transport.getState()), 30000);
-
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
-  navigator.serviceWorker.register("./sw.js").catch(() => {});
+/** Sends at once; the tone estimate runs afterwards and never blocks sending. */
+async function sendNow(text: string): Promise<void> {
+  const body = text.trim();
+  const s = transport.getState();
+  if (!body || !s.pair) return;
+  const sender = me(s);
+  const id = randomId();
+  await transport.send(sender, { id, body, timestamp: Date.now() });
+  const estimate = await inferWithFallback(engine, { messageId: id, text: body });
+  const tone = payloadFor(estimate, sharingActive(transport.getState()));
+  await transport.attachTone(sender, id, tone);
 }
+
+// ---- events (delegated, so re-rendering keeps them working) ----
+function wireEvents(): void {
+  document.addEventListener("change", (e) => {
+    const el = e.target as HTMLInputElement & HTMLSelectElement;
+    const viewer = me();
+    if (el.id === "viewer" && demo) {
+      pairError = "";
+      lastBgMessageId = undefined;
+      // Drafts belong to one person and are never shown to the partner.
+      $<HTMLInputElement>("#draft").value = "";
+      demo.setViewer(el.value as UserId);
+    } else if (el.id === "sim-tone") forcedTone = el.value as Tone | "auto";
+    else if (el.id === "share-tone") void transport.setSharing(viewer, el.checked);
+    else if (el.id === "offline" && demo) demo.setOffline(viewer, el.checked);
+    else if (el.id === "lang") {
+      prefs.lang = el.value as Prefs["lang"];
+      savePrefs();
+      render();
+    } else if (el.id === "motion") {
+      prefs.reducedMotion = el.value as Prefs["reducedMotion"];
+      savePrefs();
+      render();
+    } else if (el.classList.contains("correct") && el.value)
+      void transport.correctTone(viewer, el.dataset.id!, el.value as Tone | "retract");
+  });
+
+  document.addEventListener("click", (e) => {
+    const el = (e.target as HTMLElement).closest("button");
+    if (!el) return;
+    const viewer = me();
+    if (el.id === "open-settings") settingsOpen = !settingsOpen;
+    else if (el.id === "close-settings") settingsOpen = false;
+    else if (el.id === "create-invite") {
+      pairError = "";
+      void transport.createInvite(viewer);
+      return;
+    } else if (el.id === "unpair") {
+      settingsOpen = false;
+      void transport.unpair(viewer);
+    } else if (el.id === "reset" && demo) {
+      settingsOpen = false;
+      demo.reset();
+    } else if (el.classList.contains("react")) {
+      void transport.react(viewer, el.dataset.id!, "♥");
+      return;
+    } else return;
+    render();
+  });
+
+  document.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    if (form.id === "accept-form") {
+      const code = $<HTMLInputElement>("#code").value;
+      const r = await transport.acceptInvite(me(), code);
+      pairError = r.ok ? "" : L(`err_${r.reason}` as StringKey);
+      const input = document.querySelector<HTMLInputElement>("#code");
+      if (r.ok && input) input.value = "";
+      render();
+    } else if (form.id === "composer") {
+      const draft = $<HTMLInputElement>("#draft");
+      const text = draft.value;
+      draft.value = "";
+      draft.focus();
+      void sendNow(text);
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && render());
+  // Keep the invite countdown fresh while on the pairing screen.
+  setInterval(() => !transport.getState().pair && !settingsOpen && render(), 30000);
+}
+
+async function start(): Promise<void> {
+  if (await serverAvailable()) transport = new TestServerTransport();
+  else {
+    demo = new LocalDemoTransport();
+    const saved = sessionStorage.getItem("tp.viewer");
+    if (saved === "A" || saved === "B") demo.viewer = saved;
+    demo.subscribe((s) => s.me && sessionStorage.setItem("tp.viewer", s.me));
+    transport = demo;
+  }
+  transport.subscribe((s) => render(s));
+  wireEvents();
+  render();
+  if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+void start();
